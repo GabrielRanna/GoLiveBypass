@@ -50,6 +50,26 @@ const encryptedSessionHeader = "GoLiveBypass-DPAPI-Session-v1\n"
 const maxSessionFileBytes int64 = 1 << 20
 const maxRefreshResponseBytes int64 = 1 << 20
 
+// CorruptSessionError indicates an on-disk session cache is a regular file
+// whose payload could not be parsed (e.g., null-filled or truncated after a crash).
+type CorruptSessionError struct {
+	Err error
+}
+
+func (e *CorruptSessionError) Error() string {
+	return fmt.Sprintf("failed to unmarshal session: %v", e.Err)
+}
+
+func (e *CorruptSessionError) Unwrap() error {
+	return e.Err
+}
+
+// IsCorruptSessionError reports whether err represents a corrupted local session file.
+func IsCorruptSessionError(err error) bool {
+	var corruptErr *CorruptSessionError
+	return errors.As(err, &corruptErr)
+}
+
 // sealSessionPayload protects the on-disk representation when the helper is
 // running inside the Windows plugin. Other platforms keep the historical
 // owner-only file format because their standalone clients do not have a
@@ -220,6 +240,9 @@ func (s *SessionStore) writeAtomic(data []byte) error {
 	if err = tmp.Chmod(constants.SessionFileMode); err == nil {
 		_, err = tmp.Write(data)
 	}
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -319,7 +342,7 @@ func (s *SessionStore) UsernameContext(ctx context.Context) (string, error) {
 		var saved SavedSession
 		if err := json.Unmarshal(data, &saved); err != nil {
 			clear(data)
-			return fmt.Errorf("failed to unmarshal session: %w", err)
+			return &CorruptSessionError{Err: err}
 		}
 		clear(data)
 		if strings.TrimSpace(saved.Username) == "" || !sessionHasCredentials(saved.Session) {
@@ -355,7 +378,7 @@ func (s *SessionStore) LoadContext(ctx context.Context, username string) (*api.S
 		err = json.Unmarshal(data, &savedSession)
 		clear(data)
 		if err != nil {
-			return fmt.Errorf("failed to unmarshal session: %w", err)
+			return &CorruptSessionError{Err: err}
 		}
 
 		// Proton usernames are account identifiers rather than case-sensitive
@@ -475,7 +498,7 @@ func (s *SessionStore) DeleteIfMatchesContext(ctx context.Context, expected *api
 		err = json.Unmarshal(data, &saved)
 		clear(data)
 		if err != nil {
-			return fmt.Errorf("failed to unmarshal session: %w", err)
+			return &CorruptSessionError{Err: err}
 		}
 		if !sameSession(expected, saved.Session) {
 			return nil
@@ -496,7 +519,7 @@ func RefreshSession(httpClient *http.Client, apiURL string, oldSession *api.Sess
 
 // RefreshSessionContext is the cancellable refresh operation. Only an
 // explicit Proton rejection is considered evidence that the cached session is
-// invalid; transport, timeout and malformed responses preserve it.
+// invalid; transport, timeout, malformed and app-version responses preserve it.
 func RefreshSessionContext(ctx context.Context, httpClient *http.Client, apiURL string, oldSession *api.Session) (*api.Session, error) {
 	ctx, err := normalizeAuthContext(ctx)
 	if err != nil {
@@ -536,6 +559,13 @@ func RefreshSessionContext(ctx context.Context, httpClient *http.Client, apiURL 
 		return nil, &ProtocolError{Operation: "session refresh", StatusCode: resp.StatusCode}
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// An app-version rejection (HTTP 422 in practice) concerns this build, not
+	// the refresh token, so it must never reach the SessionInvalidError branches
+	// below: the cache stays on disk and works again after the update.
+	if err := appVersionRejection(body); err != nil {
 		return nil, err
 	}
 
@@ -622,14 +652,23 @@ func VerifySessionStatusContext(ctx context.Context, httpClient *http.Client, ap
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// If we get a 401/403, the session is invalid. Other non-2xx responses are
-	// kept as temporary failures because a gateway or rate limiter can produce
-	// them without saying anything about the token.
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return false, &SessionInvalidError{StatusCode: resp.StatusCode}
-	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// An error envelope is small, unlike the catalog served on success, so
+		// a bounded read is enough to recognize an app-version rejection (HTTP
+		// 422 in practice). It wins over the status because it says nothing
+		// about the token. An unreadable body keeps the status classification.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxAuthResponseBytes))
+		rejection := appVersionRejection(body)
+		clear(body)
+		if rejection != nil {
+			return false, rejection
+		}
+		// If we get a 401/403, the session is invalid. Other non-2xx responses
+		// are kept as temporary failures because a gateway or rate limiter can
+		// produce them without saying anything about the token.
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return false, &SessionInvalidError{StatusCode: resp.StatusCode}
+		}
 		return false, &TemporarySessionError{Err: fmt.Errorf("HTTP %d", resp.StatusCode), Operation: "session verification"}
 	}
 
@@ -682,6 +721,9 @@ func VerifySessionStatusContext(ctx context.Context, httpClient *http.Client, ap
 			}
 			if constants.IsSuccessCode(code) {
 				return true, nil
+			}
+			if isAppVersionCode(code) {
+				return false, &AppVersionError{Code: code}
 			}
 			return false, &SessionInvalidError{Code: code, StatusCode: resp.StatusCode}
 		}

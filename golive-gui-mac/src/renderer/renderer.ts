@@ -185,13 +185,17 @@ fetchBtn.addEventListener('click', async () => {
 
   const errMsgs: Record<string, string> = {
     auth_failed:    'Usuário ou senha incorretos.',
+    app_outdated:   'A Proton deixou de aceitar esta versão do GoLiveBypass. Atualize o app para continuar.',
+    two_factor:     'Esta conta usa verificação em duas etapas, que o app não suporta. Use Importar .conf ou uma conta sem 2FA.',
+    network:        'Não foi possível falar com a Proton. Confira sua internet e tente de novo.',
+    session_expired: 'A sessão Proton expirou. Entre de novo com a senha.',
     no_servers:     'Nenhum servidor free disponível agora.',
     busy:           'Já existe uma busca em andamento.',
     binary_missing: 'proton-confgen não encontrado nos recursos.',
     unknown:        'Erro desconhecido — veja o log.',
   };
   protonStatus.textContent = `Erro: ${errMsgs[r.error] ?? r.error}`;
-  log(`ProtonVPN erro: ${r.error}`, true);
+  log(`ProtonVPN erro: ${r.error}${r.detail ? ` — ${r.detail}` : ''}`, true);
 });
 
 // ── Importar .conf ────────────────────────────────────────────────────────────

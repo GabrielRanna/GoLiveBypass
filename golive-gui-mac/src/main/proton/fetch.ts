@@ -17,7 +17,8 @@ export interface ChosenServer { server: string; country: string; city: string; p
 
 export interface ProtonFetchResult {
   ok: boolean;
-  error?: 'captcha' | 'auth_failed' | 'no_servers' | 'binary_missing' | 'unknown';
+  error?: 'captcha' | 'auth_failed' | 'app_outdated' | 'two_factor' | 'network' | 'session_expired' | 'no_servers' | 'binary_missing' | 'unknown';
+  detail?: string;
   captchaUrl?: string;
   confPath?: string;
   chosen?: ChosenServer;
@@ -34,17 +35,39 @@ export function pickLowestPing(routes: CatalogRoute[]): ChosenServer | null {
   return { server, country, city, pingMs };
 }
 
-function classifyFailure(combined: string): ProtonFetchResult {
-  if (/captcha|human.?verif|hv.?token|recaptcha|9001/i.test(combined)) {
-    return { ok: false, error: 'captcha', captchaUrl: combined.match(/https?:\/\/\S+captcha\S*/i)?.[0] };
+/** Última linha JSON da saída (o -json imprime um objeto por execução). */
+function lastJson(out: string): any {
+  for (const l of out.trim().split('\n').reverse()) {
+    try { const v = JSON.parse(l); if (v && typeof v === 'object') return v; } catch {}
   }
-  if (/incorrect.*password|invalid.*credential|auth.*fail|wrong.*password/i.test(combined)) {
-    return { ok: false, error: 'auth_failed' };
+  return null;
+}
+
+const CODE_ERRORS: Record<string, ProtonFetchResult['error']> = {
+  APP_VERSION_UNSUPPORTED: 'app_outdated',
+  TWO_FACTOR_REQUIRED: 'two_factor',
+  TWO_FACTOR_INVALID: 'two_factor',
+  INVALID_CREDENTIALS: 'auth_failed',
+  INVALID_SESSION: 'session_expired',
+  NETWORK_ERROR: 'network',
+};
+
+/**
+ * O helper prefixa toda falha de login com "authentication failed:", então esse
+ * texto sozinho não quer dizer senha errada: vale o `code` e, sem ele, a mensagem específica.
+ */
+export function classifyFailure(combined: string): ProtonFetchResult {
+  const j = lastJson(combined);
+  const known = CODE_ERRORS[j?.code];
+  if (known) return { ok: false, error: known };
+  if (/with code: 50(01|03|05)\b|no longer (supported|accepts)/i.test(combined)) return { ok: false, error: 'app_outdated' };
+  if (/captcha|human.?verif|hv.?token|9001/i.test(combined)) {
+    const url = typeof j?.captchaUrl === 'string' ? j.captchaUrl : combined.match(/https?:\/\/[^\s"]+captcha[^\s"]*/i)?.[0];
+    return { ok: false, error: 'captcha', captchaUrl: url };
   }
-  if (/no.*server|zero.*server|sem.*servidor|nenhum servidor/i.test(combined)) {
-    return { ok: false, error: 'no_servers' };
-  }
-  return { ok: false, error: 'unknown' };
+  if (/incorrect.*password|invalid.*credential|wrong.*password/i.test(combined)) return { ok: false, error: 'auth_failed' };
+  if (/no.*server|zero.*server|sem.*servidor|nenhum servidor/i.test(combined)) return { ok: false, error: 'no_servers' };
+  return { ok: false, error: 'unknown', ...(typeof j?.error === 'string' ? { detail: j.error.slice(0, 300) } : {}) };
 }
 
 /** Emite 'progress' (string) e 'done' (ProtonFetchResult) */

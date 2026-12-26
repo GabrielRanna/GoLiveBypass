@@ -50,6 +50,12 @@ func jsonErrorResponse(err error) map[string]any {
 		"success": false,
 		"error":   err.Error(),
 	}
+	if auth.IsAppVersionError(err) {
+		// Repetir nao adianta: so uma versao nova do GoLiveBypass resolve.
+		response["code"] = "APP_VERSION_UNSUPPORTED"
+		response["retryable"] = false
+		return response
+	}
 	var hvErr auth.HumanVerificationError
 	if errors.As(err, &hvErr) {
 		response["code"] = hvErr.Code
@@ -74,6 +80,11 @@ func jsonErrorResponse(err error) map[string]any {
 		response["retryable"] = false
 		return response
 	}
+	if auth.IsCorruptSessionError(err) {
+		response["code"] = "INVALID_SESSION"
+		response["retryable"] = false
+		return response
+	}
 	if auth.IsSessionPersistenceError(err) {
 		response["code"] = "SESSION_PERSISTENCE"
 		response["retryable"] = true
@@ -83,6 +94,57 @@ func jsonErrorResponse(err error) map[string]any {
 		response["code"] = "NETWORK_ERROR"
 		response["retryable"] = true
 	}
+	return response
+}
+
+// sessionCheckResponse monta o contrato JSON de -check-session. O codigo separa
+// "sessao invalida" de "nao consegui verificar agora" (NETWORK_ERROR + retryable):
+// a GUI usa essa distincao para nao deslogar o usuario - nem bloquear o botao de
+// ativar - por uma falha de rede passageira.
+func sessionCheckResponse(session *api.Session, err error, username string, timeUntilExpiry time.Duration) map[string]any {
+	if err == nil && session != nil {
+		return map[string]any{
+			"success":   true,
+			"valid":     true,
+			"username":  username,
+			"expiresIn": timeUntilExpiry.String(),
+		}
+	}
+	if err == nil {
+		// Sessao ausente sem erro tipado: invalida, nunca temporaria.
+		err = errors.New("session unavailable")
+	}
+	appVersion := auth.IsAppVersionError(err)
+	errorMessage := "Sessão expirada ou não encontrada"
+	if appVersion {
+		errorMessage = "A Proton não aceita mais esta versão do GoLiveBypass"
+	} else if auth.IsCorruptSessionError(err) {
+		errorMessage = "Sessão Proton salva está corrompida; faça login novamente"
+	} else if auth.IsTemporarySessionError(err) {
+		errorMessage = "Não foi possível verificar a sessão Proton temporariamente"
+	}
+	classified := jsonErrorResponse(err)
+	response := map[string]any{
+		"success": false,
+		"valid":   false,
+		"error":   errorMessage,
+	}
+	if code, ok := classified["code"]; ok {
+		response["code"] = code
+	} else {
+		response["code"] = "INVALID_SESSION"
+	}
+	retryable, ok := classified["retryable"]
+	if !ok {
+		retryable = false
+	}
+	if appVersion {
+		// A Proton recusou esta versao do app, nao o token: a sessao salva
+		// continua valida e a ativacao com o perfil ja gerado segue disponivel.
+		// retryable=true e o que mantem a GUI autenticada nesse caso.
+		retryable = true
+	}
+	response["retryable"] = retryable
 	return response
 }
 
@@ -130,29 +192,17 @@ func run() error {
 
 	if cfg.CheckSession {
 		session, timeUntilExpiry, err := authClient.CheckSession()
-		if err != nil || session == nil {
-			errorMessage := "Sessão expirada ou não encontrada"
-			if auth.IsTemporarySessionError(err) {
-				errorMessage = "Não foi possível verificar a sessão Proton temporariamente"
-			}
+		payload := sessionCheckResponse(session, err, cfg.Username, timeUntilExpiry)
+		if payload["valid"] != true {
 			if cfg.JSONOutput {
-				data, _ := json.Marshal(map[string]any{
-					"success": false,
-					"valid":   false,
-					"error":   errorMessage,
-				})
+				data, _ := json.Marshal(payload)
 				fmt.Println(string(data))
 				return nil
 			}
-			return errors.New(errorMessage)
+			return errors.New(payload["error"].(string))
 		}
 		if cfg.JSONOutput {
-			data, _ := json.Marshal(map[string]any{
-				"success":   true,
-				"valid":     true,
-				"username":  cfg.Username,
-				"expiresIn": timeUntilExpiry.String(),
-			})
+			data, _ := json.Marshal(payload)
 			fmt.Println(string(data))
 			return nil
 		}
@@ -164,7 +214,9 @@ func run() error {
 		session, _, sessionErr := authClient.CheckSession()
 		if sessionErr != nil || session == nil {
 			errorMessage := "Sessão Proton expirada ou não encontrada."
-			if auth.IsTemporarySessionError(sessionErr) {
+			if auth.IsAppVersionError(sessionErr) {
+				errorMessage = "A Proton não aceita mais esta versão do GoLiveBypass."
+			} else if auth.IsTemporarySessionError(sessionErr) {
 				errorMessage = "Não foi possível verificar a sessão Proton temporariamente."
 			}
 			if cfg.JSONOutput {
@@ -313,8 +365,12 @@ func generateConfig(cfg *config.Config, vpnClient *vpn.Client) error {
 			})
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		probeErr := speedtest.ProbeCandidate(ctx, cfg.ClientPrivateKey, *server)
+		// The outer guard has to outlast the manual probe budget, otherwise the
+		// inner 15 s window never applies and a slow free route is rejected at 6 s.
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		probeStarted := time.Now()
+		probeErr := speedtest.ProbeManualCandidate(ctx, cfg.ClientPrivateKey, *server)
+		probeElapsedMs := max(0, int(time.Since(probeStarted).Milliseconds()))
 		cancel()
 		if progress != nil {
 			status := "success"
@@ -323,13 +379,15 @@ func generateConfig(cfg *config.Config, vpnClient *vpn.Client) error {
 				status = "failed"
 				succeeded = 0
 			}
+			errorClass, errorStep := speedtest.FailureOf(probeErr)
 			progress(speedtest.ProgressEvent{
 				Phase: "preparing", Total: 1, Tested: 1, Succeeded: succeeded,
-				Server: server.Name, Status: status,
+				Server: server.Name, ElapsedMs: probeElapsedMs, Status: status,
+				ErrorClass: errorClass, ErrorStep: errorStep,
 			})
 		}
 		if probeErr != nil {
-			return fmt.Errorf("manual route preflight failed: %w", probeErr)
+			return manualPreflightError(probeErr, probeElapsedMs)
 		}
 	} else if cfg.SpeedTest {
 		const (
@@ -656,6 +714,15 @@ func boolInt(value bool) int {
 	return 0
 }
 
+// manualPreflightError puts the failure class and the time spent right after
+// the prefix: the clients show this message but keep only its first 200 to
+// 500 characters, so the diagnosis must not depend on the length of the raw
+// error. The time is in seconds with one decimal, never a long run of digits.
+func manualPreflightError(probeErr error, elapsedMs int) error {
+	class, _ := speedtest.FailureOf(probeErr)
+	return fmt.Errorf("manual route preflight failed (%s, %.1f s): %w", class, float64(elapsedMs)/1000, probeErr)
+}
+
 // printSpeedTrace is the human-readable counterpart of the JSON progress
 // stream consumed by the GUI. It deliberately reports only route names and
 // measurements, never keys, tokens, or tunnel internals.
@@ -678,7 +745,7 @@ func printSpeedTrace(event speedtest.ProgressEvent) {
 			fmt.Fprintf(os.Stderr, "[3/4] Túnel: validando %d rotas selecionadas\n", event.Total)
 			return
 		}
-		status := "descartada"
+		status := "descartada" + formatFailure(event)
 		if event.Status == "success" {
 			status = "respondeu"
 		}
@@ -694,7 +761,7 @@ func printSpeedTrace(event speedtest.ProgressEvent) {
 		case "success":
 			fmt.Fprintf(os.Stderr, "[4/4] Velocidade %d/%d · %s · ↓ %.1f Mbps · ↑ %.1f Mbps%s\n", event.Tested, event.Total, event.Server, event.DownloadMbps, event.UploadMbps, formatElapsed(event.ElapsedMs))
 		default:
-			fmt.Fprintf(os.Stderr, "[4/4] Velocidade %d/%d · %s · falhou%s\n", event.Tested, event.Total, event.Server, formatElapsed(event.ElapsedMs))
+			fmt.Fprintf(os.Stderr, "[4/4] Velocidade %d/%d · %s · falhou%s%s\n", event.Tested, event.Total, event.Server, formatFailure(event), formatElapsed(event.ElapsedMs))
 		}
 	case "finalizing":
 		fmt.Fprintf(os.Stderr, "[4/4] Velocidade concluída: %d/%d medições válidas\n", event.Succeeded, event.Total)
@@ -706,6 +773,18 @@ func formatElapsed(elapsedMs int) string {
 		return ""
 	}
 	return fmt.Sprintf(" · %d ms", elapsedMs)
+}
+
+// formatFailure is the trace counterpart of errorClass/errorStep.
+func formatFailure(event speedtest.ProgressEvent) string {
+	switch {
+	case event.ErrorClass == "":
+		return ""
+	case event.ErrorStep == "":
+		return fmt.Sprintf(" (%s)", event.ErrorClass)
+	default:
+		return fmt.Sprintf(" (%s em %s)", event.ErrorClass, event.ErrorStep)
+	}
 }
 
 func printSpeedShortlist(candidates []api.LogicalServer, pings map[string]int) {

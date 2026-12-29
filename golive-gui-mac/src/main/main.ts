@@ -198,15 +198,14 @@ const APP_MANAGEMENT_PANE = 'x-apple.systempreferences:com.apple.preference.secu
 
 function discordAppPath(): string | null {
   const candidate = pickDiscordPath(defaultDiscordCandidates(home).map(p => ({ path: p, exists: fs.existsSync(p) })));
-  if (!candidate) return null;
-  return resolveDiscordApp(candidate, home);
+  return candidate && resolveDiscordApp(candidate, home);
 }
 
 type InjectOutcome = 'ok' | 'needs_permission' | 'no_discord' | 'failed';
 
 async function tryInjectVencord(): Promise<InjectOutcome> {
   const discordApp = discordAppPath();
-  if (!discordApp) { sendToWindow('log', 'Discord não encontrado; Vencord não injetado.'); return 'no_discord'; }
+  if (!discordApp) { sendToWindow('log', 'Discord não encontrado ou ainda não baixado pelo launcher; Vencord não injetado.'); return 'no_discord'; }
   try {
     await injectVencord({
       home, discordApp, cacheDir: path.join(appDataDir(home), 'vencord'),

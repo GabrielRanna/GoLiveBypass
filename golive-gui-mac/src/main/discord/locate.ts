@@ -10,32 +10,22 @@ export function pickDiscordPath(candidates: { path: string; exists: boolean }[])
 }
 
 /**
- * Desde o Discord 0.0.3xx (macOS) o app instalado em /Applications/Discord.app
- * é apenas um launcher: o `app.asar` real fica em
- * ~/Library/Application Support/discord/app-X.X.XXX/Discord.app.
- *
- * Retorna o Discord.app com `app.asar` mais recente, ou o candidato padrão se
- * já tiver o asar (instalação antiga) ou não houver nenhum versionado.
+ * No Discord novo, o Discord.app instalado é só um launcher, sem `app.asar`: o
+ * app real fica em ~/Library/Application Support/discord/app-X.Y.Z/Discord.app.
+ * Devolve o app que tem o `app.asar`, na maior versão, ou null se não houver
+ * nenhum (o launcher ainda não baixou o Discord).
  */
-export function resolveDiscordApp(candidate: string, home: string): string {
-  const asar = path.join(candidate, 'Contents', 'Resources', 'app.asar');
-  if (fs.existsSync(asar)) return candidate;          // instalação antiga, já tem o asar
-
-  // Novo launcher: procura na pasta de suporte do usuário
-  const supportDir = path.join(home, 'Library', 'Application Support', 'discord');
-  let best: { version: number[]; appPath: string } | null = null;
-  try {
-    for (const entry of fs.readdirSync(supportDir)) {
-      const m = /^app-(\d+)\.(\d+)\.(\d+)$/.exec(entry);
-      if (!m) continue;
-      const versioned = path.join(supportDir, entry, 'Discord.app');
-      const versAsar  = path.join(versioned, 'Contents', 'Resources', 'app.asar');
-      if (!fs.existsSync(versAsar)) continue;
-      const v = [+m[1], +m[2], +m[3]];
-      if (!best || v[0] > best.version[0] || v[1] > best.version[1] || v[2] > best.version[2]) {
-        best = { version: v, appPath: versioned };
-      }
-    }
-  } catch { /* pasta ausente ou sem permissão */ }
-  return best?.appPath ?? candidate;
+export function resolveDiscordApp(installed: string, home: string): string | null {
+  const hasAsar = (app: string) => fs.existsSync(path.join(app, 'Contents', 'Resources', 'app.asar'));
+  if (hasAsar(installed)) return installed;
+  const root = path.join(home, 'Library', 'Application Support', 'discord');
+  let entries: string[] = [];
+  try { entries = fs.readdirSync(root); } catch { return null; }
+  return entries
+    .flatMap(name => {
+      const m = /^app-(\d+)\.(\d+)\.(\d+)$/.exec(name);
+      return m ? [{ v: m.slice(1).map(Number), app: path.join(root, name, 'Discord.app') }] : [];
+    })
+    .sort((a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1] || b.v[2] - a.v[2])
+    .find(c => hasAsar(c.app))?.app ?? null;
 }

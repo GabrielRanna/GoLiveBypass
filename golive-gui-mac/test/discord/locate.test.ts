@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,37 +20,39 @@ describe('pickDiscordPath', () => {
 });
 
 describe('resolveDiscordApp', () => {
-  let tmp: string;
-  beforeEach(() => { tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'glb-locate-')); });
-  afterEach(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
-
-  const makeAsar = (dir: string) => {
-    fs.mkdirSync(path.join(dir, 'Contents', 'Resources'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'Contents', 'Resources', 'app.asar'), '');
+  const setup = (versions: string[], launcherHasAsar = false) => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'glb-locate-'));
+    const withAsar = (app: string) => {
+      fs.mkdirSync(path.join(app, 'Contents', 'Resources'), { recursive: true });
+      fs.writeFileSync(path.join(app, 'Contents', 'Resources', 'app.asar'), '');
+    };
+    const launcher = path.join(home, 'Applications', 'Discord.app');
+    fs.mkdirSync(path.join(launcher, 'Contents', 'Resources'), { recursive: true });
+    if (launcherHasAsar) withAsar(launcher);
+    const versioned = (v: string) => path.join(home, 'Library', 'Application Support', 'discord', `app-${v}`, 'Discord.app');
+    versions.forEach(v => withAsar(versioned(v)));
+    return { home, launcher, versioned };
   };
 
-  it('devolve o candidato quando ele já tem app.asar (instalação antiga)', () => {
-    const discord = path.join(tmp, 'Discord.app');
-    makeAsar(discord);
-    expect(resolveDiscordApp(discord, tmp)).toBe(discord);
+  it('instalação antiga, com app.asar no próprio app, fica como está', () => {
+    const { home, launcher } = setup(['0.0.429'], true);
+    expect(resolveDiscordApp(launcher, home)).toBe(launcher);
   });
-
-  it('usa a versão mais recente em ~/Library/Application Support/discord quando o candidato é um launcher', () => {
-    const launcher = path.join(tmp, 'Discord.app');
-    fs.mkdirSync(launcher, { recursive: true }); // sem app.asar
-
-    const support = path.join(tmp, 'Library', 'Application Support', 'discord');
-    const v1 = path.join(support, 'app-0.0.428', 'Discord.app');
-    const v2 = path.join(support, 'app-0.0.429', 'Discord.app');
-    makeAsar(v1);
-    makeAsar(v2);
-
-    expect(resolveDiscordApp(launcher, tmp)).toBe(v2);
+  it('launcher sem app.asar leva ao Discord real', () => {
+    const { home, launcher, versioned } = setup(['0.0.429']);
+    expect(resolveDiscordApp(launcher, home)).toBe(versioned('0.0.429'));
   });
-
-  it('volta para o candidato quando não há versão versionada', () => {
-    const launcher = path.join(tmp, 'Discord.app');
-    fs.mkdirSync(launcher, { recursive: true });
-    expect(resolveDiscordApp(launcher, tmp)).toBe(launcher);
+  it('compara a versão por ordem de campo, não campo a campo solto', () => {
+    const { home, launcher, versioned } = setup(['0.0.429', '1.0.0', '0.2.500', '0.0.1000']);
+    expect(resolveDiscordApp(launcher, home)).toBe(versioned('1.0.0'));
+  });
+  it('ignora versão ainda sem app.asar (download pela metade)', () => {
+    const { home, launcher, versioned } = setup(['0.0.429']);
+    fs.mkdirSync(versioned('0.0.430'), { recursive: true });
+    expect(resolveDiscordApp(launcher, home)).toBe(versioned('0.0.429'));
+  });
+  it('null quando o launcher ainda não baixou o Discord', () => {
+    const { home, launcher } = setup([]);
+    expect(resolveDiscordApp(launcher, home)).toBeNull();
   });
 });

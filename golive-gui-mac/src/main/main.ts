@@ -10,7 +10,7 @@ import { configPath, settingsPath, sessionDir, appDataDir } from './paths';
 import { readDefaultRoute, publicIp, exitInfo } from './tunnel/collect';
 import { deriveStateFromRoute } from './tunnel/status';
 import { restartDiscord } from './discord/restart';
-import { defaultDiscordCandidates, pickDiscordPath } from './discord/locate';
+import { defaultDiscordCandidates, pickDiscordPath, resolveDiscordApp } from './discord/locate';
 import { injectVencord, AppManagementDenied, canModifyApp } from './vencord/inject';
 import { activate } from './tunnel/up';
 import { deactivate } from './tunnel/down';
@@ -197,7 +197,9 @@ function createWindow() {
 const APP_MANAGEMENT_PANE = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles';
 
 function discordAppPath(): string | null {
-  return pickDiscordPath(defaultDiscordCandidates(home).map(p => ({ path: p, exists: fs.existsSync(p) })));
+  const candidate = pickDiscordPath(defaultDiscordCandidates(home).map(p => ({ path: p, exists: fs.existsSync(p) })));
+  if (!candidate) return null;
+  return resolveDiscordApp(candidate, home);
 }
 
 type InjectOutcome = 'ok' | 'needs_permission' | 'no_discord' | 'failed';
@@ -238,8 +240,8 @@ const handlers = {
       pushState('activating');
       const r = await activate({
         opts: await activationOpts(),
-        // Injeta antes do restart para o Discord já subir com o Vencord
-        restartDiscord: async () => { await tryInjectVencord(); await restartDiscord(); },
+        // Injeta antes do restart apenas se o usuário habilitou
+        restartDiscord: async () => { if (loadSettings().injectVencord) await tryInjectVencord(); await restartDiscord(); },
         publicIp,
       });
       if ('error' in r) sendToWindow('log', `Falha ao ativar: ${r.error}${r.detail ? ` — ${r.detail}` : ''}`);
@@ -316,6 +318,15 @@ const handlers = {
   async vencordPermission() {
     const discordApp = discordAppPath();
     return { granted: discordApp ? canModifyApp(discordApp) : false };
+  },
+
+  async getInjectVencord() {
+    return { enabled: loadSettings().injectVencord ?? false };
+  },
+
+  async setInjectVencord({ enabled }: { enabled: boolean }) {
+    saveSettings({ injectVencord: enabled });
+    return { ok: true };
   },
 
   async vencordOpenSettings() {

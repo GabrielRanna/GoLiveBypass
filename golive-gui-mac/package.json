@@ -1,6 +1,6 @@
 {
   "name": "golivebypass-mac",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "description": "Reativa o Go Live do Discord no macOS (Apple Silicon) via WireGuard full-device.",
   "main": "dist/main/main.js",

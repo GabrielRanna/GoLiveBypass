@@ -275,3 +275,15 @@ body[data-state="busy"]     .state-label { color: var(--accent); }
   word-break: break-all;
   padding: 4px 2px;
 }
+
+/* ── Toggle row (checkbox + label) ──────────────────────────────── */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  user-select: none;
+}
+.toggle-row input[type="checkbox"] { width: 16px; height: 16px; flex-shrink: 0; cursor: pointer; }

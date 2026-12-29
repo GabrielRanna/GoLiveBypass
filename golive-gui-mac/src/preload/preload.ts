@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('golive', {
   vencordPermission:   () => ipcRenderer.invoke('golive', 'vencord:permission'),
   vencordOpenSettings: () => ipcRenderer.invoke('golive', 'vencord:openSettings'),
   vencordRetry:        () => ipcRenderer.invoke('golive', 'vencord:retry'),
+  getInjectVencord:    () => ipcRenderer.invoke('golive', 'vencord:getInject'),
+  setInjectVencord:    (enabled: boolean) => ipcRenderer.invoke('golive', 'vencord:setInject', { enabled }),
   protonAccount:  () => ipcRenderer.invoke('golive', 'proton:account'),
   protonLogout:   () => ipcRenderer.invoke('golive', 'proton:logout'),
   checkUpdate:    () => ipcRenderer.invoke('golive', 'app:checkUpdate'),

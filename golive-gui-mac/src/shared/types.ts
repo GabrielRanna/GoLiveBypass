@@ -19,6 +19,8 @@ export type PrivilegedError =
 export interface AppSettings {
   lastTunnelState?: TunnelState;
   protonUser?: string;
+  /** Injeta o Vencord ao ativar o bypass. Padrão: false. */
+  injectVencord?: boolean;
 }
 
 export interface UpdateInfo {

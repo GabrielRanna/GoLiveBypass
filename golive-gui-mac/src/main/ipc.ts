@@ -8,6 +8,8 @@ export interface RouterHandlers {
   vencordPermission(): Promise<unknown>;
   vencordOpenSettings(): Promise<unknown>;
   vencordRetry(): Promise<unknown>;
+  getInjectVencord(): Promise<unknown>;
+  setInjectVencord(payload: { enabled: boolean }): Promise<unknown>;
   protonAccount(): Promise<unknown>;
   protonLogout(): Promise<unknown>;
   checkUpdate(): Promise<unknown>;
@@ -26,6 +28,8 @@ export function makeRouter(h: RouterHandlers) {
       case 'vencord:permission':  return h.vencordPermission();
       case 'vencord:openSettings': return h.vencordOpenSettings();
       case 'vencord:retry':       return h.vencordRetry();
+      case 'vencord:getInject':   return h.getInjectVencord();
+      case 'vencord:setInject':   return h.setInjectVencord(payload);
       case 'proton:account':      return h.protonAccount();
       case 'proton:logout':       return h.protonLogout();
       case 'app:checkUpdate':     return h.checkUpdate();

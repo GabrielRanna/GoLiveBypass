@@ -21,6 +21,8 @@ const permCard    = document.getElementById('perm-card')!;
 const permOpen    = document.getElementById('perm-open') as HTMLButtonElement;
 const permRetry   = document.getElementById('perm-retry') as HTMLButtonElement;
 const permStatus  = document.getElementById('perm-status')!;
+const injectToggle = document.getElementById('inject-vencord-toggle') as HTMLInputElement;
+const injectHint   = document.getElementById('inject-vencord-hint')!;
 const updateBanner  = document.getElementById('update-banner')!;
 const updateMsg     = document.getElementById('update-msg')!;
 const updateBtn     = document.getElementById('update-btn') as HTMLButtonElement;
@@ -278,6 +280,20 @@ async function retryVencord(manual: boolean) {
 }
 
 permRetry.addEventListener('click', () => retryVencord(true));
+
+// ── Opção: injetar Vencord ao ativar ──────────────────────────────────────────
+golive.getInjectVencord().then(({ enabled }: { enabled: boolean }) => {
+  injectToggle.checked = enabled;
+});
+
+injectToggle.addEventListener('change', async () => {
+  const enabled = injectToggle.checked;
+  await golive.setInjectVencord(enabled);
+  injectHint.textContent = enabled
+    ? 'O Vencord será instalado na próxima ativação do bypass.'
+    : '';
+  injectHint.hidden = !enabled;
+});
 // Ao voltar dos Ajustes, confere sozinho
 window.addEventListener('focus', () => retryVencord(false));
 
